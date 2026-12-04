@@ -4,6 +4,8 @@ import copy
 import json
 from pygame._sdl2 import Window
 from pathlib import Path
+import itertools
+import math
 
 pygame.init()
 font = pygame.font.Font(None, 28)
@@ -30,16 +32,9 @@ save_status = None
 save_status_until = 0
 saves_dir = Path(__file__).resolve().parent.parent / "Saves"
 saves_dir.mkdir(parents=True, exist_ok=True)
-
-class label:
-    def objectValues(vx, vy, ax, ay, elapsedTime):
-        values = [
-            f"Velocity: {vx:.2f}, {vy:.2f} m/s",
-            f"Acceleration: {ax:.2f}, {ay:.2f} m/s²",
-            f"Time: {elapsedTime:.3f} s",
-        ]
-        for index, value in enumerate(values):
-            screen.blit(font.render(value, True, (255, 255, 255)), (15, 15 + index * 30))
+             
+             
+             
                     
 class Body:
     def __init__(self, dy, dx, radius, mass, v, a, color=(255, 255, 255)):
@@ -56,20 +51,68 @@ class Body:
         self.r = radius
         self.color = color
         
+    @staticmethod
+    def handle_collisions(objects, restitution=1.0):
+        for c1, c2 in itertools.combinations(objects,2):
+            dx = c2.dx - c1.dx
+            dy = c2.dy - c1.dy
+            dist_sq = dx * dx + dy * dy
+            rad_sum = c1.r + c2.r
+            
+            if dist_sq <= rad_sum * rad_sum:
+                dist = math.sqrt(dist_sq)
+                
+                if dist == 0:
+                    nx, ny = 1, 0
+                    overlap = rad_sum
+                else:
+                    nx = dx / dist
+                    ny = dy / dist
+                    overlap = rad_sum - dist
+                
+                total_mass = c1.mass + c2.mass
+                c1.dx -= nx * (overlap * (c2.mass / total_mass))
+                c1.dy -= ny * (overlap * (c2.mass / total_mass))
+                c2.dx += nx * (overlap * (c1.mass / total_mass))
+                c2.dy += ny * (overlap * (c1.mass / total_mass))
+                
+                rvx = c2.vx - c1.vx
+                rvy = c2.vy - c1.vy
+                vel_along_normal = rvx * nx + rvy * ny
+                
+                if vel_along_normal > 0:
+                    continue
+                
+                J = -(1 + restitution) * vel_along_normal
+                J /= (1 / c1.mass) + (1 / c2.mass)
+                
+                Jx = J * nx
+                Jy = J * ny
+                
+                c1.vx -= Jx / c1.mass
+                c1.vy -= Jy / c1.mass
+                c2.vx += Jx / c2.mass
+                c2.vy += Jy / c2.mass
+                
+                
     def update(self, dt):
-        self.vx += self.ax * dt
-        self.vy += self.ay * dt
-        
-        self.dx += self.vx * dt
-        self.dy -= self.vy * dt
-
-        pygame.draw.circle(screen, self.color, (self.dx, self.dy), self.r)
+            self.vx += self.ax * dt
+            self.vy += self.ay * dt
+            
+            self.dx += self.vx * dt
+            self.dy -= self.vy * dt
+            
+            Body.handle_collisions(objects)
+    
+            pygame.draw.circle(screen, self.color, (self.dx, self.dy), self.r)
+            
         
 
 objects = []
 
 dragging = False
 dragOffset = (0, 0)
+
 
 
 
@@ -170,156 +213,164 @@ class FileHandler:
 initial_objects = copy.deepcopy(objects)
 properties_open = False
 selected_body = None
-property_fields = [('x', 'dx'), ('y', 'dy'), ('vx', 'vx'), ('vy', 'vy'),
-                   ('ax', 'ax'), ('ay', 'ay'), ('radius', 'r'), ('mass', 'mass')]
-property_window = None
-property_body = None
-property_vars = []
-property_entries = []
-property_sliders = []
-updating_property_values = False
 
 
-def refresh_properties():
-    global updating_property_values
-    if property_window is None or not property_window.winfo_exists() or property_body is None:
-        return
 
-    is_running = timeScale != 0.0 or elapsedTime != 0.0
-    updating_property_values = True
-    for (name, attribute), variable, entry in zip(property_fields, property_vars, property_entries):
-        value = getattr(property_body, attribute)
-        if attribute == 'dx':
-            value -= centerPosX
-        elif attribute == 'dy':
-            value -= centerPosY
-        # Keep rapidly growing simulation values compact in Tk's entry widgets.
-        display_value = format(value, '.6g') if is_running and isinstance(value, float) else str(value)
-        variable.set(display_value)
-        entry.configure(state='readonly' if is_running else 'normal')
-    updating_property_values = False
-    for slider in property_sliders:
-        slider.configure(state='disabled' if is_running else 'normal')
+class Properties:
+    fields = [('x', 'dx'), ('y', 'dy'), ('vx', 'vx'), ('vy', 'vy'),
+              ('ax', 'ax'), ('ay', 'ay'), ('radius', 'r'), ('mass', 'mass')]
+    window = None
+    body = None
+    variables = []
+    entries = []
+    sliders = []
+    updating_values = False
 
+    @classmethod
+    def persist(cls, body):
+        if body in objects:
+            index = objects.index(body)
+            if index < len(initial_objects):
+                initial_objects[index] = copy.deepcopy(body)
 
-def show_properties(body):
-    global property_window, property_body, property_vars, property_entries, property_sliders
-    property_body = body
-    property_vars = []
-    property_entries = []
-    property_sliders = []
-    if property_window is not None and property_window.winfo_exists():
-        property_window.destroy()
-
-    property_window = tk.Toplevel(root)
-    property_window.title('Object properties')
-    property_window.attributes('-topmost', True)
-    property_window.resizable(False, False)
-
-    for row, (name, attribute) in enumerate(property_fields):
-        tk.Label(property_window, text=name).grid(row=row, column=0, padx=10, pady=5, sticky='w')
-        property_value = getattr(body, attribute)
-        if attribute == 'dx':
-            property_value -= centerPosX
-        elif attribute == 'dy':
-            property_value -= centerPosY
-        value = tk.StringVar(value=str(property_value))
-        property_vars.append(value)
-        entry = tk.Entry(
-            property_window,
-            textvariable=value,
-            width=20,
-            validate='key',
-            validatecommand=(
-                property_window.register(
-                    lambda proposed: (
-                        all(char in '0123456789.-' for char in proposed)
-                        and proposed.count('.') <= 1
-                        and proposed.count('-') <= 1
-                        and ('-' not in proposed or proposed.startswith('-'))
-                    )
-                ),
-                '%P',
-            ),
-        )
-        entry.grid(row=row, column=1, padx=10, pady=5)
-        property_entries.append(entry)
-
-        def update_property(*_, variable=value, attr=attribute):
-            if updating_property_values or timeScale != 0.0 or elapsedTime != 0.0:
-                return
-            try:
-                number = float(variable.get())
-                if attr == 'r':
-                    if number == 0:
-                        variable.set(str(body.r))
-                    else:
-                        body.r = max(1, int(number))
-                elif attr == 'mass':
-                    body.mass = max(0, number)
-                elif attr == 'dx':
-                    body.dx = number + centerPosX
-                    if body in objects:
-                        initial_objects[objects.index(body)].dx = body.dx
-                elif attr == 'dy':
-                    body.dy = number + centerPosY
-                    if body in objects:
-                        initial_objects[objects.index(body)].dy = body.dy
-                else:
-                    setattr(body, attr, number)
-            except ValueError:
-                pass
-
-        value.trace_add('write', update_property)
-
-    slider_width = 220
-    slider_height = 22
-    slider_canvases = []
-    channel_colors = ((255, 0, 0), (0, 255, 0), (0, 0, 255))
-
-    def draw_channel_slider(canvas, index):
-        canvas.delete('all')
-        for value in range(256):
-            color = tuple(component * value // 255 for component in channel_colors[index])
-            x0 = value * slider_width // 256
-            x1 = (value + 1) * slider_width // 256
-            canvas.create_rectangle(
-                x0, 2, x1, slider_height - 2,
-                fill='#%02x%02x%02x' % color, outline=''
-            )
-        handle_x = round(body.color[index] * (slider_width - 1) / 255)
-        canvas.create_line(handle_x, 0, handle_x, slider_height, fill='white', width=3)
-        canvas.create_line(handle_x, 0, handle_x, slider_height, fill='black', width=1)
-
-    def set_channel(event, index):
-        if timeScale != 0.0 or elapsedTime != 0.0:
+    @classmethod
+    def refresh(cls):
+        if cls.window is None or not cls.window.winfo_exists() or cls.body is None:
             return
-        value = round(max(0, min(slider_width - 1, event.x)) * 255 / (slider_width - 1))
-        color = list(body.color)
-        color[index] = value
-        body.color = tuple(color)
-        for canvas_index, canvas in enumerate(slider_canvases):
-            draw_channel_slider(canvas, canvas_index)
 
-    for channel_index, channel_name in enumerate(('R', 'G', 'B')):
-        tk.Label(property_window, text=channel_name).grid(
-            row=channel_index, column=2, padx=(15, 5), pady=5, sticky='w'
-        )
-        slider = tk.Canvas(
-            property_window, width=slider_width, height=slider_height,
-            highlightthickness=0, cursor='hand2'
-        )
-        slider.grid(row=channel_index, column=3, padx=10, pady=5)
-        slider_canvases.append(slider)
-        property_sliders.append(slider)
-        draw_channel_slider(slider, channel_index)
-        slider.bind('<Button-1>', lambda event, index=channel_index: set_channel(event, index))
-        slider.bind('<B1-Motion>', lambda event, index=channel_index: set_channel(event, index))
+        is_running = timeScale != 0.0 or elapsedTime != 0.0
+        cls.updating_values = True
+        for (_, attribute), variable, entry in zip(cls.fields, cls.variables, cls.entries):
+            value = getattr(cls.body, attribute)
+            if attribute == 'dx':
+                value -= centerPosX
+            elif attribute == 'dy':
+                value -= centerPosY
+            if is_running:
+                variable.set(format(value, '.6g') if isinstance(value, float) else str(value))
+            entry.configure(state='readonly' if is_running else 'normal')
+        cls.updating_values = False
+        for slider in cls.sliders:
+            slider.configure(state='disabled' if is_running else 'normal')
 
-    property_window.bind('<Escape>', lambda _: property_window.destroy())
-    property_window.protocol('WM_DELETE_WINDOW', property_window.destroy)
-    property_window.focus_force()
-    refresh_properties()
+    @classmethod
+    def show(cls, body):
+        cls.body = body
+        cls.variables = []
+        cls.entries = []
+        cls.sliders = []
+        if cls.window is not None and cls.window.winfo_exists():
+            cls.window.destroy()
+
+        cls.window = tk.Toplevel(root)
+        cls.window.title('Object properties')
+        cls.window.attributes('-topmost', True)
+        cls.window.resizable(False, False)
+
+        for row, (name, attribute) in enumerate(cls.fields):
+            tk.Label(cls.window, text=name).grid(row=row, column=0, padx=10, pady=5, sticky='w')
+            property_value = getattr(body, attribute)
+            if attribute == 'dx':
+                property_value -= centerPosX
+            elif attribute == 'dy':
+                property_value -= centerPosY
+            if isinstance(property_value, float) and property_value.is_integer():
+                property_value = int(property_value)
+            variable = tk.StringVar(value=str(property_value))
+            cls.variables.append(variable)
+            entry = tk.Entry(
+                cls.window,
+                textvariable=variable,
+                width=20,
+                validate='key',
+                validatecommand=(
+                    cls.window.register(
+                        lambda proposed: (
+                            all(char in '0123456789.-' for char in proposed)
+                            and proposed.count('.') <= 1
+                            and proposed.count('-') <= 1
+                            and ('-' not in proposed or proposed.startswith('-'))
+                        )
+                    ),
+                    '%P',
+                ),
+            )
+            entry.grid(row=row, column=1, padx=10, pady=5)
+            cls.entries.append(entry)
+
+            def update_property(*_, variable=variable, attr=attribute):
+                if cls.updating_values or timeScale != 0.0 or elapsedTime != 0.0:
+                    return
+                try:
+                    number = float(variable.get())
+                    if attr == 'r':
+                        if number == 0:
+                            variable.set(str(body.r))
+                        else:
+                            body.r = max(1, int(number))
+                    elif attr == 'mass':
+                        body.mass = max(0, number)
+                    elif attr == 'dx':
+                        body.dx = number + centerPosX
+                    elif attr == 'dy':
+                        body.dy = number + centerPosY
+                    else:
+                        setattr(body, attr, number)
+                    cls.persist(body)
+                except ValueError:
+                    pass
+
+            variable.trace_add('write', update_property)
+
+        slider_width = 220
+        slider_height = 22
+        slider_canvases = []
+        channel_colors = ((255, 0, 0), (0, 255, 0), (0, 0, 255))
+
+        def draw_channel_slider(canvas, index):
+            canvas.delete('all')
+            for value in range(256):
+                color = tuple(component * value // 255 for component in channel_colors[index])
+                x0 = value * slider_width // 256
+                x1 = (value + 1) * slider_width // 256
+                canvas.create_rectangle(
+                    x0, 2, x1, slider_height - 2,
+                    fill='#%02x%02x%02x' % color, outline=''
+                )
+            handle_x = round(body.color[index] * (slider_width - 1) / 255)
+            canvas.create_line(handle_x, 0, handle_x, slider_height, fill='white', width=3)
+            canvas.create_line(handle_x, 0, handle_x, slider_height, fill='black', width=1)
+
+        def set_channel(event, index):
+            if timeScale != 0.0 or elapsedTime != 0.0:
+                return
+            value = round(max(0, min(slider_width - 1, event.x)) * 255 / (slider_width - 1))
+            color = list(body.color)
+            color[index] = value
+            body.color = tuple(color)
+            cls.persist(body)
+            for canvas_index, canvas in enumerate(slider_canvases):
+                draw_channel_slider(canvas, canvas_index)
+
+        for channel_index, channel_name in enumerate(('R', 'G', 'B')):
+            tk.Label(cls.window, text=channel_name).grid(
+                row=channel_index, column=2, padx=(15, 5), pady=5, sticky='w'
+            )
+            slider = tk.Canvas(
+                cls.window, width=slider_width, height=slider_height,
+                highlightthickness=0, cursor='hand2'
+            )
+            slider.grid(row=channel_index, column=3, padx=10, pady=5)
+            slider_canvases.append(slider)
+            cls.sliders.append(slider)
+            draw_channel_slider(slider, channel_index)
+            slider.bind('<Button-1>', lambda event, index=channel_index: set_channel(event, index))
+            slider.bind('<B1-Motion>', lambda event, index=channel_index: set_channel(event, index))
+
+        cls.window.bind('<Escape>', lambda _: cls.window.destroy())
+        cls.window.protocol('WM_DELETE_WINDOW', cls.window.destroy)
+        cls.window.focus_force()
+        cls.refresh()
 
 
 def create_Body():
@@ -379,7 +430,7 @@ while running:
             for obj in reversed(objects):
                 if (mouse_x - obj.dx) ** 2 + (mouse_y - obj.dy) ** 2 <= obj.r ** 2:
                     selected_body = obj
-                    show_properties(obj)
+                    Properties.show(obj)
                     break
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
@@ -417,7 +468,7 @@ while running:
         else:
             obj.update(dt)
 
-    refresh_properties()
+    Properties.refresh()
 
     if save_status:
         status_expired = (
